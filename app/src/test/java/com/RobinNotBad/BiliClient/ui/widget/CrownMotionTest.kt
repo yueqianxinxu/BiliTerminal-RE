@@ -102,6 +102,19 @@ class CrownMotionTest {
         assertEquals(0f, CrownInputPolicy.deltaPx(0f, 10f, 2f, 1f), 0f)
     }
 
+    @Test
+    fun 多行输入框按方向判断能否滚动() {
+        // 内容 1000、视口 300：顶部只能向下，底部只能向上
+        assertTrue(CrownInputPolicy.canScrollContent(0, 1000, 300, 1))
+        assertFalse(CrownInputPolicy.canScrollContent(0, 1000, 300, -1))
+        assertTrue(CrownInputPolicy.canScrollContent(700, 1000, 300, -1))
+        assertFalse(CrownInputPolicy.canScrollContent(700, 1000, 300, 1))
+        // 内容不足一屏、视口非法、方向为 0 都不能滚
+        assertFalse(CrownInputPolicy.canScrollContent(0, 100, 300, 1))
+        assertFalse(CrownInputPolicy.canScrollContent(0, 1000, 0, 1))
+        assertFalse(CrownInputPolicy.canScrollContent(10, 1000, 300, 0))
+    }
+
     // ---------- CrownAccumulator ----------
 
     @Test

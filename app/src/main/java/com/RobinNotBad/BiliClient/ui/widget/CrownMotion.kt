@@ -15,6 +15,10 @@ import kotlin.math.round
  * 为什么单独成文件而不是塞进 [RotaryEncoderSupport]：这些状态机不碰 View、不读设置，
  * 语义（方向、归属、上限、守恒）能先用单测钉死。既有实现里的 `SOURCE_ROTARY_ENCODER`
  * 位判断、滚轮来源放宽（[CrownSourcePolicy]）与兼容档都保留，这一层只补文档要求的新算法。
+ *
+ * 注：[isCrownDeviceName]、[isRotaryEventSource]、[isMouseStyleRotaryEvent] 目前只是
+ * 参考策略与单测用例，实际来源分类仍由 [CrownSourcePolicy] 的位判断负责；后续若接线路由层，
+ * 需要同步评估 OPPO 鼠标式表冠的兼容档行为。
  */
 object CrownInputPolicy {
 
@@ -123,6 +127,23 @@ object CrownInputPolicy {
      */
     fun shouldFrameSmooth(hasDevice: Boolean, fromRotaryEncoder: Boolean, axis: Float): Boolean =
         hasDevice && fromRotaryEncoder && isDiscreteDetentAxis(axis)
+
+    /**
+     * 内容高度、视口高度与当前 `scrollY` 下，还能否沿 [direction] 继续滚动。
+     *
+     * 用于多行输入框这类自己持有 `scrollY` 但不在标准滚动容器列表里的视图：
+     * `direction > 0` 看后续（向下），`< 0` 回看前面（向上）；非法视口一律 false。
+     */
+    fun canScrollContent(
+        scrollY: Int,
+        contentHeight: Int,
+        viewportHeight: Int,
+        direction: Int
+    ): Boolean {
+        if (direction == 0 || viewportHeight <= 0) return false
+        val max = maxOf(0, contentHeight - viewportHeight)
+        return if (direction < 0) scrollY > 0 else scrollY < max
+    }
 
     /**
      * 像素换算，**返回 float 不取整**：`-axis × factor × scale × sensitivity`。

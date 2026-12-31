@@ -1,6 +1,7 @@
 package com.RobinNotBad.BiliClient.ui.widget
 
 import android.view.View
+import java.lang.ref.WeakReference
 
 /**
  * 表冠滚动的**执行层**：把归一化后的像素量交给 [CrownAccumulator] / [CrownSmoother]，
@@ -13,22 +14,39 @@ import android.view.View
  * - 上下文（作用域/目标/方向/灵敏度）任一变化：累积与平滑余量自动清零。
  *
  * 只保留一个活动会话（同一窗口同一时刻只有一个表冠消费者）；生命周期清理统一走 [reset]。
+ * 对目标的引用只在活动会话期间保留，并通过 `OnAttachStateChangeListener` 在目标 detach 时
+ * 立即清理；排队中的帧用弱引用记录宿主，避免静态单例长期持有已销毁的页面视图。
  */
 internal object CrownScrollEngine {
 
     private val accumulator = CrownAccumulator()
     private val smoother = CrownSmoother()
     private var posted = false
-    private var postView: View? = null
+    private var postView: WeakReference<View>? = null
+    private var attachedView: WeakReference<View>? = null
+
+    private val detachListener = object : View.OnAttachStateChangeListener {
+        override fun onViewAttachedToWindow(v: View) {}
+
+        override fun onViewDetachedFromWindow(v: View) {
+            if (attachedView?.get() === v) reset()
+        }
+    }
 
     private val frame = Runnable {
         posted = false
-        val target = smoother.target() as? View
-        if (target == null || !target.isAttachedToWindow) {
-            smoother.reset()
-        } else {
+        postView = null
+        try {
+            val target = smoother.target() as? View
+            if (target == null || !target.isAttachedToWindow) {
+                reset()
+                return@Runnable
+            }
             stepSmooth(target)
-            if (smoother.hasPending()) scheduleFrame() else smoother.reset()
+            if (smoother.hasPending()) scheduleFrame() else stopSmoothing()
+        } catch (t: Throwable) {
+            reset()
+            throw t
         }
     }
 
@@ -49,37 +67,56 @@ internal object CrownScrollEngine {
         deltaPx: Float,
         discrete: Boolean
     ): Int {
-        val dy = accumulator.take(scope, target, percent, deltaPx)
-        if (dy == 0) return 0
-        if (discrete) {
-            startSmooth(scope, target, percent, dy)
-        } else {
-            // 新事件不是离散整格：先停掉旧目标的平滑余量，避免与即时滚动叠在一起
-            stopSmoothing()
-            RotaryEncoderSupport.scrollImmediately(target, dy)
+        if (!target.isAttachedToWindow) {
+            reset()
+            return 0
         }
-        return dy
+        trackTarget(target)
+        try {
+            val dy = accumulator.take(scope, target, percent, deltaPx)
+            if (dy == 0) return 0
+            if (discrete) {
+                startSmooth(scope, target, percent, dy)
+            } else {
+                // 新事件不是离散整格：先停掉旧目标的平滑余量，避免与即时滚动叠在一起
+                stopSmoothing()
+                RotaryEncoderSupport.scrollImmediately(target, dy)
+            }
+            return dy
+        } catch (t: Throwable) {
+            reset()
+            throw t
+        }
     }
 
     private fun startSmooth(scope: Any?, target: View, percent: Int, dy: Int) {
-        smoother.add(scope, target, percent, dy)
+        // 切换到新目标时，旧目标排队中的帧必须先撤掉；否则旧帧会在新目标首帧前多推进一步
+        ensureFrameTarget(target)
+        if (!smoother.add(scope, target, percent, dy)) {
+            stopSmoothing()
+            return
+        }
         // 事件当帧立即走一步（零延迟跟手），不要等到下一帧才开始
         stepSmooth(target)
-        if (smoother.hasPending()) scheduleFrame() else smoother.reset()
+        if (smoother.hasPending()) scheduleFrame() else stopSmoothing()
     }
 
     private fun stepSmooth(target: View) {
         val direction = smoother.direction()
         if (direction == 0 || !RotaryEncoderSupport.canScrollDirection(target, direction)) {
-            smoother.reset()
+            stopSmoothing()
             return
         }
         val step = smoother.nextStep()
         if (step == 0) {
-            smoother.reset()
+            stopSmoothing()
             return
         }
-        RotaryEncoderSupport.scrollImmediately(target, step)
+        if (!RotaryEncoderSupport.scrollImmediately(target, step)) {
+            // 目标已到边界或不可滚：丢弃余量并撤掉已排队的帧
+            stopSmoothing()
+            return
+        }
         smoother.consume(step)
     }
 
@@ -88,21 +125,42 @@ internal object CrownScrollEngine {
         val target = smoother.target() as? View ?: return
         if (!target.isAttachedToWindow) return
         posted = true
-        postView = target
+        postView = WeakReference(target)
         target.postOnAnimation(frame)
+    }
+
+    /** 当前排队的帧如果挂在别的目标上，先摘掉它，避免旧帧提前推进新目标的平滑。 */
+    private fun ensureFrameTarget(target: View) {
+        val pendingTarget = postView?.get()
+        if (posted && pendingTarget === target) return
+        if (posted || pendingTarget != null) cancelFrame()
+    }
+
+    private fun cancelFrame() {
+        postView?.get()?.removeCallbacks(frame)
+        postView = null
+        posted = false
+    }
+
+    private fun trackTarget(target: View) {
+        val current = attachedView?.get()
+        if (current === target) return
+        current?.removeOnAttachStateChangeListener(detachListener)
+        target.addOnAttachStateChangeListener(detachListener)
+        attachedView = WeakReference(target)
     }
 
     /** 停止逐帧平滑并丢弃余量；不碰累积器。 */
     fun stopSmoothing() {
+        cancelFrame()
         smoother.reset()
-        posted = false
-        postView?.removeCallbacks(frame)
-        postView = null
     }
 
     /** 上下文变化/生命周期清理：累积与平滑余量一起丢弃。 */
     fun reset() {
         accumulator.reset()
         stopSmoothing()
+        attachedView?.get()?.removeOnAttachStateChangeListener(detachListener)
+        attachedView = null
     }
 }

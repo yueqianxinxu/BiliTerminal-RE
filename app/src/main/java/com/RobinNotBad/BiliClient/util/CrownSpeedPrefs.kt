@@ -1,5 +1,8 @@
 package com.RobinNotBad.BiliClient.util
 
+import android.content.Context
+import com.RobinNotBad.BiliClient.R
+
 /**
  * 表冠每格滚动距离的公共可调项（公共构建没有私有灵敏度注入时生效）。
  *
@@ -18,8 +21,19 @@ object CrownSpeedPrefs {
     /** 可选档位的存储值（百分数）。 */
     val VALUES: List<String> = listOf("40", "60", "80", "100", "130", "160", "200")
 
-    /** 与 [VALUES] 一一对应的显示名。 */
-    val LABELS: List<String> = listOf("0.4×（很慢）", "0.6×", "0.8×", "1.0×（默认）", "1.3×", "1.6×", "2.0×（很快）")
+    /** 与 [VALUES] 一一对应的显示名资源 id；文案统一放在 `res/values/strings.xml`。 */
+    val LABEL_RES: List<Int> = listOf(
+        R.string.setting_crown_speed_04,
+        R.string.setting_crown_speed_06,
+        R.string.setting_crown_speed_08,
+        R.string.setting_crown_speed_10,
+        R.string.setting_crown_speed_13,
+        R.string.setting_crown_speed_16,
+        R.string.setting_crown_speed_20
+    )
+
+    /** 读取当前语言下与 [VALUES] 一一对应的显示名。 */
+    fun labels(context: Context): List<String> = LABEL_RES.map { context.getString(it) }
 
     /** 当前倍率（百分数）；越界或无法解析时回落默认 100。 */
     fun percent(): Int =

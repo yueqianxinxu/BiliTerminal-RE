@@ -27,18 +27,23 @@ class RotaryNestedScrollView @JvmOverloads constructor(
     // 仅使用方设置时通知，不消费触摸/按键/表冠事件；用于让异步自动定位尊重后续手动操作。
     internal var onUserScrollInteraction: (() -> Unit)? = null
 
+    /** 顶层控制器接管表冠时不会走到本类的 dispatchGenericMotionEvent，需要由它显式通知。 */
+    internal fun notifyUserScrollInteraction() {
+        onUserScrollInteraction?.invoke()
+    }
+
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-        if (event.actionMasked == MotionEvent.ACTION_DOWN) onUserScrollInteraction?.invoke()
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) notifyUserScrollInteraction()
         return super.dispatchTouchEvent(event)
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (event.action == KeyEvent.ACTION_DOWN) onUserScrollInteraction?.invoke()
+        if (event.action == KeyEvent.ACTION_DOWN) notifyUserScrollInteraction()
         return super.dispatchKeyEvent(event)
     }
 
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
-        if (event.actionMasked == MotionEvent.ACTION_SCROLL) onUserScrollInteraction?.invoke()
+        if (event.actionMasked == MotionEvent.ACTION_SCROLL) notifyUserScrollInteraction()
         if (com.RobinNotBad.BiliClient.util.OptionalFeatures.dispatchOptionalMotion(rootView, event)) return true
         // 26.11.23 修反馈 #279（同一台 OPPO：设置页能滚、视频详情-简介整页转不动）：
         // 兼容模式把滚轮源整段让给框架，可本容器的框架实现（androidx NestedScrollView）只读
@@ -62,7 +67,7 @@ class RotaryNestedScrollView @JvmOverloads constructor(
             this, event,
             RotaryEncoderSupport.multipleOf(com.RobinNotBad.BiliClient.util.OptionalFeatures.INPUT_KIND_SCROLL, this),
             requestFocus = false
-        ) { smoothScrollBy(0, it) }
+        )
         if (handled) return true
         return super.dispatchGenericMotionEvent(event)
     }

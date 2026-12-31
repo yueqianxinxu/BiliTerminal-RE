@@ -27,7 +27,6 @@ import com.RobinNotBad.BiliClient.util.ToolsUtil
 import com.RobinNotBad.BiliClient.util.view.RoundGeometry
 import com.google.android.material.button.MaterialButton
 import java.util.Locale
-import kotlin.math.abs
 import kotlin.math.max
 
 /**
@@ -51,9 +50,6 @@ class TutorialPagerActivity : BaseActivity() {
     companion object {
         /** GUIDE 的强制停留时长（秒）。 */
         private const val WAIT_SECONDS = 3
-
-        /** 旋冠累积到该幅度翻一页。 */
-        private const val ROTARY_STEP = 1f
 
         private const val EXTRA_IDS = "ids"
         private const val EXTRA_INDEX = "index"
@@ -122,6 +118,7 @@ class TutorialPagerActivity : BaseActivity() {
         pager.adapter = pageAdapter
         pager.registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
             override fun onPageSelected(position: Int) {
+                rotarySteps.reset()
                 updateProgress()
                 updateCloseButton()
             }
@@ -359,7 +356,7 @@ class TutorialPagerActivity : BaseActivity() {
         val steps = rotarySteps.take(-event.getAxisValue(MotionEvent.AXIS_SCROLL), multiple, false, event.eventTime)
         if (steps != 0) {
             val target = tutorial
-            val next = pager.currentItem + (if (steps > 0) 1 else -1) * abs(steps)
+            val next = pager.currentItem + steps
             if (target != null && next in 0 until target.pageCount) {
                 pager.setCurrentItem(next, true)
             }
@@ -378,6 +375,16 @@ class TutorialPagerActivity : BaseActivity() {
 
     /** 教程页自身不参与自动触发，否则会递归弹自己。 */
     override fun tutorialAutoTriggerEnabled(): Boolean = false
+
+    override fun onResume() {
+        super.onResume()
+        rotarySteps.reset()
+    }
+
+    override fun onPause() {
+        rotarySteps.reset()
+        super.onPause()
+    }
 
     override fun onDestroy() {
         handler.removeCallbacks(ticker)
