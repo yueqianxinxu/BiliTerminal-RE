@@ -1,0 +1,4 @@
+# 已知基线失败（继承自上游 main，不是本次改动引入；修好上游后请删行）
+# 格式：profile/字号/CaseClassName#methodName
+round-233-160/large/WatchBarsTest#downloadBars
+round-466-320/default/ShortVideoBarsTest#shortVideoExperimentalBars

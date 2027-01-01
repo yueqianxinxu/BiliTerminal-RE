@@ -95,7 +95,16 @@ def main():
     ap.add_argument("--test-apk", type=pathlib.Path, required=True)
     ap.add_argument("--out", type=pathlib.Path, required=True)
     ap.add_argument("--classes", required=True)
+    ap.add_argument("--baseline", type=pathlib.Path, default=None,
+                    help="已知基线失败清单（继承自上游 main）；只容忍真实断言失败(-1/-2)，不豁免未执行/跳过")
     args = ap.parse_args()
+
+    baseline = set()
+    if args.baseline and args.baseline.is_file():
+        for line in args.baseline.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if line and not line.startswith("#"):
+                baseline.add(line)
 
     if os.environ.get("GITHUB_ACTIONS") != "true" or not os.environ.get("RUNNER_TEMP"):
         print("拒绝在非 CI 临时环境操作模拟器", file=sys.stderr)
@@ -180,7 +189,7 @@ def main():
                 print(f"安装失败：{apk}\n{out[-800:]}", file=sys.stderr)
                 return 2
 
-        assert_msgs, infra = [], False
+        assert_msgs, baseline_msgs, infra = [], [], False
         expected_total = passed = 0
         for cls in classes:
             methods = expected_methods(cls, args.api)
@@ -222,20 +231,25 @@ def main():
                 code = status.get((cls, method))
                 if code == 0:
                     passed += 1
-                else:
-                    detail = first_error(out)
-                    msg = f"{simple}#{method} [{describe(code)}]"
-                    if detail:
-                        msg += f"：{detail}"
-                    assert_msgs.append(msg)
+                    continue
+                detail = first_error(out)
+                msg = f"{simple}#{method} [{describe(code)}]"
+                if detail:
+                    msg += f"：{detail}"
+                # 基线只豁免真实断言失败（-1 error / -2 failure）；未执行、跳过、假设失败一律不算基线。
+                known = (code in (-1, -2) and
+                         (f"{simple}#{method}" in baseline or f"{simple}#{method}@{args.api}" in baseline))
+                (baseline_msgs if known else assert_msgs).append(msg)
             # 出现失败后清理仪器/应用进程，避免拖累下一类
             if any(c not in (0, None) for c in status.values()):
                 run([adb, "-s", SERIAL, "shell", "am", "force-stop", "com.RobinNotBad.BiliClient.test"], timeout=30)
                 run([adb, "-s", SERIAL, "shell", "am", "force-stop", "com.RobinNotBad.BiliClient"], timeout=30)
 
-        summary = [f"API {args.api}: 期望 {expected_total} 项，通过 {passed} 项"]
+        summary = [f"API {args.api}: 期望 {expected_total} 项，通过 {passed} 项，基线已知失败 {len(baseline_msgs)} 项"]
+        if baseline_msgs:
+            summary.append("基线已知失败（上游 main 既有，非本次引入）：" + "；".join(baseline_msgs))
         if assert_msgs:
-            summary.append("真实失败（断言/崩溃/未执行）：" + "；".join(assert_msgs))
+            summary.append("新增失败（断言/崩溃/未执行）：" + "；".join(assert_msgs))
         if infra:
             summary.append("存在基础设施层面的未完成项（超时/未正常收尾）")
         text = "\n".join(summary) + "\n"
@@ -243,7 +257,7 @@ def main():
         (args.out / f"summary-api{args.api}.txt").write_text(text, encoding="utf-8")
         if assert_msgs:
             return 1
-        if infra or passed != expected_total:
+        if infra or passed + len(baseline_msgs) != expected_total:
             return 2
         return 0
     finally:

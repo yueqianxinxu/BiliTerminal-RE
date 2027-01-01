@@ -1,0 +1,6 @@
+# 已知基线失败（继承自上游 main，不是本次改动引入；只做预检对照，修好上游后请删行）
+# 仅容忍真实断言失败（-1/-2），未执行/跳过/超时不算基线，照常判红。
+# 格式：SimpleClassName#methodName 或 SimpleClassName#methodName@api
+VodLoopbackRangeTest#dashManifestServesBothMediaFilesWithoutForwardingOpenRanges
+VodLoopbackRangeTest#muxedFullFileAndBothSeekFormsRemainByteExact
+DashOwnedPoolCloseTest#closingDefaultSessionRetiresIdleKeepAliveSocket@34

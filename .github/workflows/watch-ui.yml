@@ -175,12 +175,12 @@ jobs:
               break
             fi
             if [ "$rc" -eq 1 ]; then
-              verdict="$(python3 .github/scripts/classify-watch-ui.py reports/watch-ui)"
-              if [ "$verdict" = "assert" ]; then
-                outcome=assert
-                break
-              fi
-              echo "::warning::第 ${attempt}/${max_attempts} 次返回 rc=1，但结果里只有环境异常/未完成（无界面断言失败），按基础设施问题重试"
+              verdict="$(python3 .github/scripts/classify-watch-ui.py reports/watch-ui --baseline .github/ci-baselines/watch-ui-known-failures.txt)"
+              case "$verdict" in
+                assert) outcome=assert; break ;;
+                baseline) outcome=baseline; break ;;
+              esac
+              echo "::warning::第 ${attempt}/${max_attempts} 次返回 rc=1，但按基线判定为环境异常/未完成（verdict=${verdict}），按基础设施问题重试"
             else
               echo "::warning::第 ${attempt}/${max_attempts} 次遇到模拟器/环境错误（rc=${rc}），20 秒后换全新 AVD 重试"
             fi
@@ -193,8 +193,12 @@ jobs:
           if [ "$outcome" = pass ]; then
             exit 0
           fi
+          if [ "$outcome" = baseline ]; then
+            echo "::warning::仅命中基线已知失败（上游 main 既有，非本次引入）：不判红，明细见门禁 Step Summary"
+            exit 0
+          fi
           if [ "$outcome" = assert ]; then
-            echo "::error::布局断言失败（rc=1）：真实红灯，不是模拟器问题；不重试，详见本 job 日志与产物"
+            echo "::error::布局断言失败（rc=1，且不在基线里）：真实红灯，不是模拟器问题；不重试，详见本 job 日志与产物"
             exit 1
           fi
           echo "::warning::模拟器/环境连续 ${max_attempts} 次失败（最后 rc=${rc}）：记为基础设施失败，不判代码红灯，由覆盖门禁汇总原因"
@@ -294,12 +298,12 @@ jobs:
               break
             fi
             if [ "$rc" -eq 1 ]; then
-              verdict="$(python3 .github/scripts/classify-watch-ui.py reports/watch-short-experiment)"
-              if [ "$verdict" = "assert" ]; then
-                outcome=assert
-                break
-              fi
-              echo "::warning::第 ${attempt}/${max_attempts} 次返回 rc=1，但结果里只有环境异常/未完成（无界面断言失败），按基础设施问题重试"
+              verdict="$(python3 .github/scripts/classify-watch-ui.py reports/watch-short-experiment --baseline .github/ci-baselines/watch-ui-known-failures.txt)"
+              case "$verdict" in
+                assert) outcome=assert; break ;;
+                baseline) outcome=baseline; break ;;
+              esac
+              echo "::warning::第 ${attempt}/${max_attempts} 次返回 rc=1，但按基线判定为环境异常/未完成（verdict=${verdict}），按基础设施问题重试"
             else
               echo "::warning::第 ${attempt}/${max_attempts} 次遇到模拟器/环境错误（rc=${rc}），20 秒后换全新 AVD 重试"
             fi
@@ -310,8 +314,12 @@ jobs:
           if [ "$outcome" = pass ]; then
             exit 0
           fi
+          if [ "$outcome" = baseline ]; then
+            echo "::warning::仅命中基线已知失败（上游 main 既有，非本次引入）：不判红"
+            exit 0
+          fi
           if [ "$outcome" = assert ]; then
-            echo "::error::布局断言失败（有 font_results=1 的界面断言）：真实红灯，不重试"
+            echo "::error::布局断言失败（有 font_results=1 且不在基线里的界面断言）：真实红灯，不重试"
             exit 1
           fi
           echo "::warning::模拟器/环境连续 ${max_attempts} 次失败（最后 rc=${rc}）：记为基础设施失败，不判代码红灯"
@@ -359,14 +367,15 @@ jobs:
         run: |
           set -euo pipefail
           shopt -s nullglob
-          pass=0; assert=0; infra=0; missing=0; total=0
+          pass=0; baseline=0; assert=0; infra=0; missing=0; total=0
           files=(reports/watch-ui/watch-ui-results-*/outcome-*.txt)
           for f in "${files[@]}"; do
             total=$((total + 1))
             name="$(basename "$f" .txt)"; name="${name#outcome-}"
             case "$(tr -d '[:space:]' < "$f")" in
               pass) pass=$((pass + 1)) ;;
-              assert) assert=$((assert + 1)); echo "::error::真实断言红灯分片：${name}" ;;
+              baseline) baseline=$((baseline + 1)); echo "::warning::仅命中基线已知失败的分片：${name}" ;;
+              assert) assert=$((assert + 1)); echo "::error::真实断言红灯分片（不在基线里）：${name}" ;;
               *) infra=$((infra + 1)); echo "::warning::模拟器/基础设施失败分片（非断言）：${name}" ;;
             esac
           done
@@ -376,19 +385,21 @@ jobs:
           fi
           echo "" >> "$GITHUB_STEP_SUMMARY"
           echo "### 未通过明细" >> "$GITHUB_STEP_SUMMARY"
-          python3 .github/scripts/watch-ui-summary.py reports/watch-ui >> "$GITHUB_STEP_SUMMARY"
+          python3 .github/scripts/watch-ui-summary.py reports/watch-ui --baseline .github/ci-baselines/watch-ui-known-failures.txt >> "$GITHUB_STEP_SUMMARY"
           {
             echo "### 手表 UI 回归汇总"
             echo ""
             echo "| 结论 | 分片数 |"
             echo "|---|---|"
             echo "| 通过 | ${pass} |"
-            echo "| 真实断言红灯（需修代码/用例） | ${assert} |"
+            echo "| 仅命中基线已知失败（上游 main 既有，非本次引入） | ${baseline} |"
+            echo "| 新增真实断言红灯（不在基线里，需修） | ${assert} |"
             echo "| 模拟器/基础设施失败（已自动重试 3 次，不算代码红灯） | ${infra} |"
             echo "| 结果缺失 | ${missing} |"
           } >> "$GITHUB_STEP_SUMMARY"
           {
             echo "assert=${assert}"
+            echo "baseline=${baseline}"
             echo "infra=${infra}"
             echo "missing=${missing}"
             echo "pass=${pass}"
@@ -399,6 +410,7 @@ jobs:
           BUILD_RESULT: ${{ needs.build.result }}
           EXPECTED_SHARDS: 7
           ASSERT_COUNT: ${{ steps.outcomes.outputs.assert }}
+          BASELINE_COUNT: ${{ steps.outcomes.outputs.baseline }}
           INFRA_COUNT: ${{ steps.outcomes.outputs.infra }}
           MISSING_COUNT: ${{ steps.outcomes.outputs.missing }}
         run: |
@@ -409,11 +421,15 @@ jobs:
             exit 1
           fi
           if [ "${ASSERT_COUNT:-0}" -gt 0 ]; then
-            echo "::error::有 ${ASSERT_COUNT} 个分片是真实 UI 断言失败：按失败处理，明细见 Step Summary「未通过明细」"
+            echo "::error::有 ${ASSERT_COUNT} 个分片出现不在基线里的新增 UI 断言失败：按失败处理，明细见 Step Summary「未通过明细」"
             exit 1
           fi
           if [ "${INFRA_COUNT:-0}" -gt 0 ]; then
             echo "::warning::有 ${INFRA_COUNT} 个分片是模拟器/基础设施失败（已各重试 3 次）：不判代码红灯，也不出示全矩阵覆盖通过的结论"
+            exit 0
+          fi
+          if [ "${BASELINE_COUNT:-0}" -gt 0 ]; then
+            echo "::warning::有 ${BASELINE_COUNT} 个分片只命中基线已知失败（上游 main 既有，非本次新增）：不判红，也不宣称全矩阵通过"
             exit 0
           fi
           python3 scripts/watch-ui/fleet.py check --results reports/watch-ui

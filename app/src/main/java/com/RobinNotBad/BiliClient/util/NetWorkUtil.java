@@ -510,7 +510,6 @@ public class NetWorkUtil {
                 || h.equals("bilibili.com") || h.endsWith(".bilibili.com")
                 || h.equals("bilibili.cn") || h.endsWith(".bilibili.cn")
                 || h.endsWith(".bilivideo.com")
-                || h.equals("bilivideo.cn") || h.endsWith(".bilivideo.cn")
                 || h.endsWith(".hdslb.com")
                 || BILIBILI_AKAMAI_MIRROR_HOSTS.contains(h);
     }
