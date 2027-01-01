@@ -47,20 +47,23 @@ runs:
         restore-keys: |
           ${{ inputs.cache-key-prefix }}-${{ runner.os }}-
 
-    # 缓存未命中时仍要真下 138 MB。先单独把发行版拉下来，失败退避重试 3 次；
+    # 缓存未命中时仍要真下 138 MB。先单独把发行版拉下来，失败退避重试 5 次；
     # 后面编译/单测再失败就是代码问题，不含下载噪音。
     - name: 预热 Gradle 发行版（失败重试）
       shell: bash
       run: |
-        for attempt in 1 2 3; do
+        for attempt in 1 2 3 4 5; do
           if ./gradlew --version --no-configuration-cache; then
             echo "Gradle 发行版就绪（第 $attempt 次尝试）"
             exit 0
           fi
-          echo "::warning::第 $attempt 次下载/启动 Gradle 失败，$((attempt * 15)) 秒后重试"
-          sleep $((attempt * 15))
+          if [ "$attempt" -lt 5 ]; then
+            delay=$((attempt * 20 + RANDOM % 15))
+            echo "::warning::第 $attempt 次下载/启动 Gradle 失败，${delay} 秒后重试"
+            sleep "$delay"
+          fi
         done
-        echo "::error::Gradle 发行版连续 3 次下载失败（services.gradle.org 重定向到 GitHub Release 资产），先确认 runner 网络再重跑"
+        echo "::error::Gradle 发行版连续 5 次下载失败（services.gradle.org 重定向到 GitHub Release 资产），先确认 runner 网络再重跑"
         exit 1
 
     # 与上游 ci.yml / build-release.yml 保持同一套清理逻辑：

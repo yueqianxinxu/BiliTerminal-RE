@@ -41,7 +41,8 @@ jobs:
   build:
     name: 构建设备测试包
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # 5 次重试 + 退避最坏约 6 分钟，构建本身 3-4 分钟，40 分钟留足余量
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
         with:

@@ -52,6 +52,7 @@
 - **红**：真实问题（编译错、单测挂、基线外的新断言失败），必须修。
 - **warning + `infra`**：模拟器/安装/超时等环境问题，脚本已自动换全新模拟器重试 3 次；仍失败只记 `infra`，不判红，但也**不出具「全通过」结论**（不允许假绿）。
 - **warning + 基线命中**：命中 `.github/ci-baselines/` 里的已知旧失败，不算本次引入，同样不出具「全通过」结论。
+- **Gradle 构建阶段报 `Could not GET … status code 429/5xx` / 超时 / 连接重置**：属于外部仓库限流或网络问题，`.github/scripts/run-gradle.sh` 会自动退避重试最多 5 次（30s 起、带随机抖动，全部构建任务含短视频实验包都走它），重试成功则整项照常通过；**真实编译错误、单测失败不会重试**，立刻按原退出码判红。
 - **灰 skipped**：该触发方式下不跑。
 - 失败定位：Actions → 对应 run → **Summary**，里面直接有失败档位/字号/用例、断言第一行（例如 `DashOwnedPoolCloseTest#closing… [failure（断言失败）]：java.lang.AssertionError: …`）；编译/单测错误看对应 job 日志。
 
