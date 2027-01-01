@@ -1,4 +1,5 @@
 name: DASH 与播放器设备契约（Android 4.4 → 最新）
+# 使用说明与向上游提交守则见仓库根目录 UPSTREAM_SUBMISSION_GUIDE.md
 
 # 参考 cyq114514/Re-BiliTerminal 的 indexed-dash-compat 设备矩阵（API 19/21/28），
 # 用本仓库自己的 androidTest 资产搭一套「Android 4.4 起每个台阶都跑」的播放/DASH 设备契约：

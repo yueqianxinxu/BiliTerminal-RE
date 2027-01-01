@@ -1,4 +1,5 @@
 name: 手表 UI 回归（模拟器）
+# 使用说明与向上游提交守则见仓库根目录 UPSTREAM_SUBMISSION_GUIDE.md
 
 # 从上游 scripts/watch-ui/watch-ui.yml 存档恢复成可运行的 PR 门禁（上游 2026-12-30 将其移出 CI/CD）。
 # 恢复时做了这些 fork 侧适配，其余步骤与存档一致：
