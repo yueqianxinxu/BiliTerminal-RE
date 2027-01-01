@@ -15,11 +15,14 @@ name: DASH 与播放器设备契约（Android 4.4 → 最新）
 #   - 退出码 2（模拟器/环境/安装失败）= 最多重试 3 次（每次全新 AVD），耗尽记 infra，不判代码红灯，
 #     门禁汇总里单列，且不会出现「全通过」的结论。
 #
-# 触发：PR→main、每周一 02:00 定时、手工触发（不做路径过滤，全量跑）。
-# 不在 push main 上跑：避免每次推送都开 4 台模拟器、占满 20 并发把队列堵死；合入结果由 PR 上的全量覆盖。
+# 触发：
+#   - push main：只跑快速通道（API 34 一台模拟器），DASH 是问题最集中的地方，每次推送都要有结论；
+#   - PR→main、每周一 02:00 定时、手工触发：全量 4 个 API（19/21/28/34）。
 
 on:
   pull_request:
+    branches: [main]
+  push:
     branches: [main]
   schedule:
     - cron: '0 18 * * 0'
@@ -60,6 +63,7 @@ jobs:
   device:
     name: 设备契约 ${{ matrix.label }}
     needs: build
+    if: github.event_name != 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
@@ -159,9 +163,104 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
 
+  quick:
+    name: DASH 快速通道（Android 14 / API 34）
+    needs: build
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: 获取 Android SDK 路径
+        id: android-sdk
+        run: echo "path=${ANDROID_HOME:-/usr/local/lib/android/sdk}" >> "$GITHUB_OUTPUT"
+      - name: 恢复系统镜像与模拟器缓存
+        id: image-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ steps.android-sdk.outputs.path }}/emulator
+            ${{ steps.android-sdk.outputs.path }}/system-images/android-34/android-wear/x86_64
+          key: android-sysimg-34-x86_64-${{ runner.os }}-v1
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: ${{ steps.image-cache.outputs.cache-hit == 'true' && 'platform-tools' || format('platform-tools emulator {0}', 'system-images;android-34;android-wear;x86_64') }}
+      - name: 保存系统镜像与模拟器缓存
+        if: steps.image-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ${{ steps.android-sdk.outputs.path }}/emulator
+            ${{ steps.android-sdk.outputs.path }}/system-images/android-34/android-wear/x86_64
+          key: android-sysimg-34-x86_64-${{ runner.os }}-v1
+      - uses: actions/download-artifact@v4
+        with:
+          name: device-test-apks
+          path: dist/device
+      - name: 启动模拟器并运行 DASH/播放器契约（环境失败自动重试）
+        id: run
+        env:
+          MATRIX_API: 34
+          MATRIX_IMAGE: system-images;android-34;android-wear;x86_64
+          MATRIX_ABI: x86_64
+        run: |
+          set +e
+          max_attempts=3
+          attempt=1
+          outcome=infra
+          mkdir -p reports/device
+          while [ "$attempt" -le "$max_attempts" ]; do
+            rm -rf reports/device/*
+            rc=2
+            if [ -c /dev/kvm ]; then
+              sudo chmod a+rw /dev/kvm 2>/dev/null
+              python3 .github/scripts/device-tests.py \
+                --api "$MATRIX_API" --image "$MATRIX_IMAGE" --abi "$MATRIX_ABI" \
+                --apk dist/device/app.apk --test-apk dist/device/test.apk --out reports/device \
+                --classes "com.RobinNotBad.BiliClient.player.DashOwnedPoolCloseTest,com.RobinNotBad.BiliClient.player.VodLoopbackRangeTest,com.RobinNotBad.BiliClient.player.PlayerAudioGatewayCompatTest,com.RobinNotBad.BiliClient.player.DashFormatPlatformTest,com.RobinNotBad.BiliClient.player.DashRedirectContractTest"
+              rc=$?
+            else
+              echo "::warning::runner 没有 /dev/kvm"
+            fi
+            if [ "$rc" -eq 0 ]; then
+              outcome=pass
+              break
+            fi
+            if [ "$rc" -eq 1 ]; then
+              outcome=assert
+              break
+            fi
+            echo "::warning::第 ${attempt}/${max_attempts} 次遇到模拟器/环境失败（rc=${rc}），20 秒后换全新 AVD 重试"
+            attempt=$((attempt + 1))
+            sleep 20
+          done
+          mkdir -p reports/device
+          printf '%s\n' "$outcome" > "reports/device/outcome-api-${MATRIX_API}.txt"
+          echo "outcome=${outcome}" >> "$GITHUB_OUTPUT"
+          if [ "$outcome" = pass ]; then
+            exit 0
+          fi
+          if [ "$outcome" = assert ]; then
+            echo "::error::API ${MATRIX_API} 出现真实失败（断言失败/崩溃/用例未执行），见日志与产物"
+            exit 1
+          fi
+          echo "::warning::API ${MATRIX_API} 连续 ${max_attempts} 次模拟器/环境失败：记为基础设施失败，不判代码红灯，由门禁汇总"
+          exit 0
+      - name: 上传设备日志
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: device-results-api-34
+          path: reports/device
+          retention-days: 7
+          if-no-files-found: warn
+
   gate:
     name: 设备契约门禁汇总
-    needs: [build, device]
+    needs: [build, device, quick]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -176,6 +275,9 @@ jobs:
         continue-on-error: true
       - name: 汇总各 API 结论
         id: outcomes
+        env:
+          # push 只跑 API 34 快速通道；PR / 定时 / 手工跑 4 个 API
+          EXPECTED_APIS: ${{ github.event_name == 'push' && 1 || 4 }}
         run: |
           set -euo pipefail
           shopt -s nullglob
@@ -190,9 +292,9 @@ jobs:
               *) infra=$((infra + 1)); echo "::warning::模拟器/环境失败（非断言）：${name}" ;;
             esac
           done
-          if [ "$total" -lt 4 ]; then
-            missing=$((4 - total))
-            echo "::error::设备结论不完整：只有 ${total}/4 个 API 产出结论"
+          if [ "$total" -lt "$EXPECTED_APIS" ]; then
+            missing=$((EXPECTED_APIS - total))
+            echo "::error::设备结论不完整：只有 ${total}/${EXPECTED_APIS} 个 API 产出结论"
           fi
           {
             echo "### DASH / 播放器设备契约汇总"
@@ -224,6 +326,7 @@ jobs:
         if: always()
         env:
           BUILD_RESULT: ${{ needs.build.result }}
+          EXPECTED_APIS: ${{ github.event_name == 'push' && 1 || 4 }}
           ASSERT_COUNT: ${{ steps.outcomes.outputs.assert }}
           INFRA_COUNT: ${{ steps.outcomes.outputs.infra }}
           MISSING_COUNT: ${{ steps.outcomes.outputs.missing }}
@@ -240,6 +343,10 @@ jobs:
           fi
           if [ "${INFRA_COUNT:-0}" -gt 0 ]; then
             echo "::warning::有 ${INFRA_COUNT} 个 API 模拟器/环境失败（已重试）：不判代码红灯，也不出示全 API 通过的结论"
+            exit 0
+          fi
+          if [ "${EXPECTED_APIS}" -lt 4 ]; then
+            echo "push 快速通道（API 34）的 DASH/播放器契约用例均已执行并通过；全量 4 个 API 在 PR / 每周定时 / 手工触发时执行"
             exit 0
           fi
           echo "全部 API 的 DASH/播放器契约用例均已执行并通过"
