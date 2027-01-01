@@ -15,12 +15,11 @@ name: DASH 与播放器设备契约（Android 4.4 → 最新）
 #   - 退出码 2（模拟器/环境/安装失败）= 最多重试 3 次（每次全新 AVD），耗尽记 infra，不判代码红灯，
 #     门禁汇总里单列，且不会出现「全通过」的结论。
 #
-# 触发：PR→main、push main、每周一 02:00 定时、手工触发（不做路径过滤，全量跑）。
+# 触发：PR→main、每周一 02:00 定时、手工触发（不做路径过滤，全量跑）。
+# 不在 push main 上跑：避免每次推送都开 4 台模拟器、占满 20 并发把队列堵死；合入结果由 PR 上的全量覆盖。
 
 on:
   pull_request:
-    branches: [main]
-  push:
     branches: [main]
   schedule:
     - cron: '0 18 * * 0'

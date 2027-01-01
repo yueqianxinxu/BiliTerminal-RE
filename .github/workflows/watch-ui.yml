@@ -14,15 +14,12 @@ name: 手表 UI 回归（模拟器）
 #   - 只有 outcome=assert（rc=1，真实断言）才让分片 job 与门禁 job 变红。
 #   真断言失败不重试、不降级；基础设施失败不冒充代码问题。
 #
-# 触发：PR→main、push main（均忽略纯文档）、每周一 02:00 定时全量、手工触发。
+# 触发：PR→main（忽略纯文档）、每周一 02:00 定时全量、手工触发。
+# 不在 push main 上跑：每次推送都开 7 台模拟器会把免费账号 20 并发占满、把后面的 PR/DASH 队列堵死；
+# 合入结果由 PR 上的最后一轮全量覆盖，另有周定时兜底。
 
 on:
   pull_request:
-    branches: [main]
-    paths-ignore:
-      - '**/*.md'
-      - 'docs/**'
-  push:
     branches: [main]
     paths-ignore:
       - '**/*.md'
