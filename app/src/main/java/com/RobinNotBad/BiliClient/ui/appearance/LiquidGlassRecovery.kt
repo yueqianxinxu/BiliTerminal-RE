@@ -6,12 +6,15 @@ import android.app.Application
 import android.app.KeyguardManager
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.Build
 import android.os.Debug
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
+import android.view.FrameMetrics
+import android.view.Window
 import com.RobinNotBad.BiliClient.R
 import com.RobinNotBad.BiliClient.util.SafeToast
 import com.RobinNotBad.BiliClient.util.SettingsKeys
@@ -81,20 +84,88 @@ internal object LiquidGlassRecovery {
         active?.let {
             worker.removeCallbacks(it)
             main.removeCallbacks(it.ack)
+            it.detachFrameMonitor()
         }
         active = null
     }
 
-    // Use a light single queued ping; no per-frame work. Only query the system if the ping was missed.
+    // Use a light single queued ping plus API 24+ FrameMetrics sampling (no extra vsyncs).
     private class Probe(activity: Activity) : Runnable {
         val owner = WeakReference(activity)
         private val appearanceVersion = AppearanceManager.version()
         private val silence = GlassStallWindow()
+        private val jank = GlassJankWindow()
         @Volatile private var outstanding = true
         val ack = Runnable { synchronized(LiquidGlassRecovery) {
             outstanding = false
             silence.sample(0, false)
         } }
+        private var frameMonitor: FrameMonitor? = null
+        private var frameActivity: WeakReference<Activity>? = null
+
+        init {
+            // FrameMetrics callback only observes frames the window already rendered.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                main.post {
+                    synchronized(LiquidGlassRecovery) {
+                        val current = owner.get()
+                        if (active === this && current != null && UiStyle.isLiquid()) {
+                            val monitor = FrameMonitor { onJankDetected(this) }
+                            frameMonitor = monitor
+                            frameActivity = WeakReference(current)
+                            try {
+                                current.window.addOnFrameMetricsAvailableListener(monitor, main)
+                            } catch (_: RuntimeException) {
+                                frameMonitor = null
+                                frameActivity = null
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        fun detachFrameMonitor() {
+            val monitor = frameMonitor ?: return
+            val attached = frameActivity?.get()
+            frameMonitor = null
+            frameActivity = null
+            if (attached == null) return
+            // 延后一帧移除：trip 可能正从 FrameMetrics 回调里发生，避免在分发过程中改监听器列表。
+            main.post {
+                try {
+                    attached.window.removeOnFrameMetricsAvailableListener(monitor)
+                } catch (_: RuntimeException) {
+                    // Window may already be destroyed; nothing to detach.
+                }
+            }
+        }
+
+        private fun onJankDetected(source: Probe) {
+            synchronized(LiquidGlassRecovery) {
+                if (active !== source) return
+                if (owner.get() == null || !UiStyle.isLiquid()) { cancel(); return }
+                tripLocked()
+            }
+        }
+
+        private fun tripLocked() {
+            // Check generation, preference, and the last queued acknowledgement immediately before commit.
+            val version = AppearanceManager.version()
+            if (version != appearanceVersion) {
+                val current = owner.get()
+                cancel()
+                if (current != null && UiStyle.isLiquid()) arm(current)
+                return
+            }
+            val prefs = SharedPreferencesUtil.sharedPreferences
+            trippedHere = true
+            val persisted = prefs.edit().putBoolean(SettingsKeys.UI_LIQUID_GLASS, false)
+                .putInt(AppearanceManager.PREF_KEY_VERSION, version + 1)
+                .putBoolean(NOTICE, true).commit()
+            if (!persisted) android.util.Log.w("LiquidGlass", "Could not persist glass fallback")
+            cancel()
+        }
 
         override fun run() {
             val eligible = outstanding && foregroundInteractive()
@@ -102,27 +173,29 @@ internal object LiquidGlassRecovery {
                 if (active !== this) return
                 if (owner.get() == null || !UiStyle.isLiquid()) { cancel(); return }
                 if (silence.sample(SystemClock.elapsedRealtime(), outstanding && eligible)) {
-                    // Check generation, preference, and the last queued acknowledgement immediately before commit.
-                    val version = AppearanceManager.version()
-                    if (version != appearanceVersion) {
-                        val current = owner.get()
-                        cancel()
-                        if (current != null && UiStyle.isLiquid()) arm(current)
-                        return
-                    }
-                    run {
-                        val prefs = SharedPreferencesUtil.sharedPreferences
-                        trippedHere = true
-                        val persisted = prefs.edit().putBoolean(SettingsKeys.UI_LIQUID_GLASS, false)
-                            .putInt(AppearanceManager.PREF_KEY_VERSION, version + 1)
-                            .putBoolean(NOTICE, true).commit()
-                        if (!persisted) android.util.Log.w("LiquidGlass", "Could not persist glass fallback")
-                    }
-                    cancel()
+                    tripLocked()
                     return
                 }
                 if (!outstanding) { outstanding = true; main.post(ack) }
                 worker.postDelayed(this, GlassStallWindow.POLL_MS)
+            }
+        }
+
+        @android.annotation.TargetApi(Build.VERSION_CODES.N)
+        private class FrameMonitor(
+            private val onJank: (() -> Unit)
+        ) : Window.OnFrameMetricsAvailableListener {
+            private val jank = GlassJankWindow()
+            override fun onFrameMetricsAvailable(
+                window: Window?,
+                frameMetrics: FrameMetrics?,
+                droppedFrameCount: Int
+            ) {
+                val durationMs = (frameMetrics?.getMetric(FrameMetrics.TOTAL_DURATION) ?: 0L) / 1_000_000L
+                if (durationMs > 0L && jank.sampleFrame(durationMs)) {
+                    jank.reset()
+                    onJank.invoke()
+                }
             }
         }
     }

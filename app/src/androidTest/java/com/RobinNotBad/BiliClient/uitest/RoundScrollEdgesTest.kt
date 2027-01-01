@@ -23,24 +23,6 @@ import org.junit.Test
 
 /** 用真实布局和本地内容检查视口、遮罩与首末留白，不依赖视频接口。 */
 class RoundScrollEdgesTest {
-    /** 在 API 19 上实际绘制，防止误用 API 21 新增的 saveLayer 重载。 */
-    @Test fun maskDrawsOnLegacyCanvas() {
-        val bitmap = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
-        try {
-            val canvas = Canvas(bitmap)
-            val before = canvas.saveCount
-            val mask = RoundChoiceListOverlay.EdgeMask()
-            mask.update(100, 30, 20)
-            mask.draw(canvas, 100, 0) { canvas.drawColor(Color.WHITE) }
-            assertEquals(before, canvas.saveCount)
-            assertTrue(Color.alpha(bitmap.getPixel(50, 0)) < 10)
-            assertEquals(255, Color.alpha(bitmap.getPixel(50, 50)))
-            assertTrue(Color.alpha(bitmap.getPixel(50, 99)) in 110..160)
-        } finally {
-            bitmap.recycle()
-        }
-    }
-
     private fun checkBounds(top: View, view: ViewGroup) {
         val xy = IntArray(2)
         top.getLocationInWindow(xy)
@@ -117,11 +99,13 @@ class RoundScrollEdgesTest {
                     val canvas = Canvas(bitmap)
                     canvas.translate(0f, -scroll.scrollY.toFloat())
                     scroll.draw(canvas)
-                    fun alpha(y: Int) = Color.alpha(bitmap.getPixel(scroll.width / 2, y))
-                    assertTrue(alpha(0) < 10)
-                    assertTrue(alpha(top.height / 2) in 10..180)
-                    assertEquals(255, alpha(scroll.height / 2))
-                    assertTrue(alpha(scroll.height - 1) in 110..160)
+                    fun pixel(y: Int) = bitmap.getPixel(scroll.width / 2, y)
+                    // 渐隐改为背景色渐变遮罩：中央保持原内容，上下边缘被遮罩混色且不产生透明像素。
+                    assertEquals("中央内容应保持白色", Color.WHITE, pixel(scroll.height / 2))
+                    assertTrue("顶部应被背景渐隐遮罩覆盖", pixel(0) != Color.WHITE)
+                    assertTrue("底部应被背景渐隐遮罩覆盖", pixel(scroll.height - 1) != Color.WHITE)
+                    assertEquals(255, Color.alpha(pixel(0)))
+                    assertEquals(255, Color.alpha(pixel(scroll.height - 1)))
                     bitmap.recycle()
                     // 让正文里的同名 timeText 明显低于时钟，再模拟多次离开和返回。
                     val date = scroll.findViewById<View>(R.id.timeText)

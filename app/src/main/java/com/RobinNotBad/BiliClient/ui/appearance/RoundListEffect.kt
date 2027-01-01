@@ -55,14 +55,15 @@ object RoundListEffect {
         val decor = activity.window?.decorView ?: return
         val state = State(activity, decor, roundMode, listEffect)
         val observer = decor.viewTreeObserver
-        observer.addOnScrollChangedListener { apply(state) }
+        // 滚动回调只重算偏移发生变化的容器；布局变化才全量强制刷新。
+        observer.addOnScrollChangedListener { apply(state, force = false) }
         observer.addOnGlobalLayoutListener {
             scan(state)
-            apply(state)
+            apply(state, force = true)
         }
         // onCreate 时可能已有部分内容就绪（非异步页），先扫一轮；其余交给 onGlobalLayout
         scan(state)
-        apply(state)
+        apply(state, force = true)
     }
 
     // ---------------- 内部状态与扫描 ----------------
@@ -149,7 +150,7 @@ object RoundListEffect {
      * 在滚动与布局回调里调用；条目窗口位置 = 容器窗口位置 + 条目在容器内的位置
      * （Recycler/List 的 child.top 已含滚动量，ScrollView 家族要再减 scrollY）。
      */
-    private fun apply(state: State) {
+    private fun apply(state: State, force: Boolean) {
         val decor = state.decor
         val loc = state.loc
         decor.getLocationInWindow(loc)
@@ -161,18 +162,24 @@ object RoundListEffect {
         for (i in state.containers.indices) {
             val container = state.containers[i]
             if (container.view.parent == null || container.view.windowVisibility != View.VISIBLE) continue
-            container.view.getLocationInWindow(loc)
-            val containerTop = loc[1]
             val group = container.view as ViewGroup
-            if (state.roundMode && group is RoundEdgeHost) {
-                val currentOffset = if (group is RecyclerView) group.computeVerticalScrollOffset() else group.scrollY
-                if (currentOffset != container.lastOffset) {
-                    container.lastOffset = currentOffset
-                    RoundChoiceListOverlay.invalidateRoundEdgeScrollbar(state.activity, group)
-                }
+            val offset = when (group) {
+                is RecyclerView -> group.computeVerticalScrollOffset()
+                is ScrollView -> group.scrollY
+                is NestedScrollView -> group.scrollY
+                else -> Int.MIN_VALUE
+            }
+            val changed = offset == Int.MIN_VALUE || offset != container.lastOffset
+            if (offset != Int.MIN_VALUE) container.lastOffset = offset
+            if (changed && state.roundMode && group is RoundEdgeHost) {
+                RoundChoiceListOverlay.invalidateRoundEdgeScrollbar(state.activity, group)
             }
             // 仅通用适配开启时仍维护弧形条，但不修改条目的缩放、透明度、行距。
             if (!state.listEffect) continue
+            // 滚动回调可能来自同页其它容器或布局抖动：本容器偏移没变且不是全量布局刷新就跳过。
+            if (!force && !changed) continue
+            container.view.getLocationInWindow(loc)
+            val containerTop = loc[1]
             when (container.kind) {
                 KIND_RECYCLER, KIND_LIST -> {
                     for (j in 0 until group.childCount) {

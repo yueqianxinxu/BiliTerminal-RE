@@ -22,3 +22,29 @@ internal class GlassStallWindow {
         private const val STALL_MS = 8_000L
     }
 }
+
+/**
+ * Short-frame sampling for liquid glass: consecutive frames slower than [jankThresholdMs]
+ * trip the same fallback as the long-stall probe. Counts only actual rendered frames
+ * (FrameMetrics), so it never requests extra vsyncs.
+ */
+internal class GlassJankWindow(
+    private val jankThresholdMs: Long = 32L,
+    private val tripFrames: Int = 45
+) {
+    private var consecutive = 0
+
+    fun sampleFrame(durationMs: Long): Boolean {
+        if (durationMs <= 0L) return false
+        if (durationMs > jankThresholdMs) {
+            consecutive++
+        } else {
+            consecutive = 0
+        }
+        return consecutive >= tripFrames
+    }
+
+    fun reset() {
+        consecutive = 0
+    }
+}

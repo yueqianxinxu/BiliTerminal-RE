@@ -100,6 +100,13 @@ object BackgroundImage {
     @Volatile
     private var cachedTopColor: Int? = null
 
+    /** 底部区域原始平均色缓存（未叠加蒙版），口径同顶部。 */
+    @Volatile
+    private var cachedBottomColorKey: String? = null
+
+    @Volatile
+    private var cachedBottomColor: Int? = null
+
     /** 本进程选中的下标；-1 = 还没决定（见 [sessionSlot]）。 */
     @Volatile
     private var sessionSlotIndex = -1
@@ -429,6 +436,8 @@ object BackgroundImage {
         cachedBitmap = null
         cachedTopColorKey = null
         cachedTopColor = null
+        cachedBottomColorKey = null
+        cachedBottomColor = null
         sessionListRaw = null
     }
 
@@ -459,8 +468,41 @@ object BackgroundImage {
         )
     }
 
+    /**
+     * 估算当前背景图底部区域的实际合成颜色（已叠加 [scrimColor]），供圆屏底部渐隐遮罩取色。
+     * 只复用已解码的 [cachedBitmap]，缓存口径与 [topAverageColor] 一致。
+     */
+    fun bottomAverageColor(light: Boolean): Int? {
+        val path = currentPath()
+        if (path.isEmpty()) return null
+        val file = File(path)
+        if (!file.isFile || file.length() <= 0L) return null
+        val key = "${file.absolutePath}|${file.length()}|${file.lastModified()}"
+        val rawAvg = if (cachedBottomColorKey == key && cachedBottomColor != null) {
+            cachedBottomColor!!
+        } else {
+            val bitmap = cachedBitmap
+            if (bitmap == null || cachedKey != key || bitmap.isRecycled) return null
+            val sampled = sampleBottomAverageRgb(bitmap) ?: return null
+            cachedBottomColorKey = key
+            cachedBottomColor = sampled
+            sampled
+        }
+        return com.RobinNotBad.BiliClient.util.view.RoundChoiceListMath.compositeArgb(
+            rawAvg,
+            scrimColor(currentScrimPercent(), light)
+        )
+    }
+
     /** 在位图顶部中央区域（避开圆盘四角）做 12×6 稀疏采样计算平均 RGB。 */
-    private fun sampleTopAverageRgb(bitmap: Bitmap): Int? {
+    private fun sampleTopAverageRgb(bitmap: Bitmap): Int? =
+        sampleAverageRgb(bitmap, 0.02f)
+
+    /** 在位图底部中央区域做同样采样，避开圆盘四角。 */
+    private fun sampleBottomAverageRgb(bitmap: Bitmap): Int? =
+        sampleAverageRgb(bitmap, 0.74f)
+
+    private fun sampleAverageRgb(bitmap: Bitmap, startFraction: Float): Int? {
         val w = bitmap.width
         val h = bitmap.height
         if (w <= 0 || h <= 0) return null
@@ -471,7 +513,7 @@ object BackgroundImage {
         var sumB = 0L
         var count = 0
         for (ry in 0 until rows) {
-            val fy = 0.02f + (0.24f * (ry + 0.5f) / rows)
+            val fy = startFraction + (0.24f * (ry + 0.5f) / rows)
             val y = (h * fy).toInt().coerceIn(0, h - 1)
             for (rx in 0 until cols) {
                 val fx = 0.15f + (0.70f * (rx + 0.5f) / cols)

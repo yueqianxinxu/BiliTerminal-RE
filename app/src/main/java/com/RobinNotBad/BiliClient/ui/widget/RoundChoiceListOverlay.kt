@@ -5,14 +5,9 @@ import android.content.Context
 import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Canvas
-import android.graphics.LinearGradient
 import android.graphics.Paint
-import android.graphics.PorterDuff
-import android.graphics.PorterDuffXfermode
 import android.graphics.Rect
 import android.graphics.RectF
-import android.graphics.Shader
-import android.os.Build
 import android.view.View
 import java.lang.ref.WeakReference
 import android.view.ViewGroup
@@ -117,9 +112,9 @@ object RoundChoiceListOverlay {
         // 仅开列表曲率时预布局相邻屏外行，防止缩小时边缘卡片突然闪出。
         (recyclerView.layoutManager as? CustomLinearManager)?.roundListSpacing = listEffect
 
-        // 2. 按背景模式选择纯色遮罩或 DST_OUT 透明渐隐，并挂接物理边缘弧形滚动条
+        // 2. 按背景取主题色/壁纸采样色渐变遮罩，并挂接物理边缘弧形滚动条
         val (style, hasBackdrop) = resolveStyle(activity)
-        val fadeController = if (listEffect) installFadeController(activity, parent, host, top, style.scrimMode) else null
+        val fadeController = if (listEffect) installFadeController(activity, parent, top) else null
         applyTopbarStyle(top, style, hasBackdrop)
         val scrollbarHost = resolveScrollbarHost(activity, parent)
         val scrollbarOverlay = attachArcScrollbar(activity, scrollbarHost, style) {
@@ -153,7 +148,7 @@ object RoundChoiceListOverlay {
             syncAdapterObserver(state)
             syncListPaddingAndScrim(state)
             applyListTransforms(state)
-            state.scrollbarOverlay.invalidate()
+            state.scrollbarOverlay.refreshMetrics()
         }
         state.refreshTask = refreshTask
 
@@ -173,9 +168,13 @@ object RoundChoiceListOverlay {
         }
         val scrollListener = object : RecyclerView.OnScrollListener() {
             override fun onScrolled(rv: RecyclerView, dx: Int, dy: Int) {
-                syncAdapterObserver(state)
-                applyListTransforms(state)
-                state.scrollbarOverlay.invalidate()
+                if (dx == 0 && dy == 0) return
+                val offset = rv.computeVerticalScrollOffset()
+                if (offset != state.lastScrollOffset) {
+                    state.lastScrollOffset = offset
+                    applyListTransforms(state)
+                }
+                state.scrollbarOverlay.refreshMetrics()
             }
         }
         val rvLayoutListener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
@@ -186,7 +185,7 @@ object RoundChoiceListOverlay {
             syncAdapterObserver(state)
             syncListPaddingAndScrim(state)
             applyListTransforms(state)
-            state.scrollbarOverlay.invalidate()
+            state.scrollbarOverlay.refreshMetrics()
         }
 
         if (listEffect) recyclerView.addOnChildAttachStateChangeListener(recycleListener)
@@ -257,7 +256,7 @@ object RoundChoiceListOverlay {
         }
 
         val (style, hasBackdrop) = resolveStyle(activity)
-        val fadeController = if (listEffect) installFadeController(activity, parent, host, top, style.scrimMode) else null
+        val fadeController = if (listEffect) installFadeController(activity, parent, top) else null
         applyTopbarStyle(top, style, hasBackdrop)
         val scrollbarHost = resolveScrollbarHost(activity, parent)
         val scrollbarOverlay = attachArcScrollbar(activity, scrollbarHost, style) {
@@ -289,21 +288,24 @@ object RoundChoiceListOverlay {
             syncScrollChildObserver(state)
             syncScrollPaddingAndScrim(state)
             applyContainerTransforms(state)
-            state.scrollbarOverlay.invalidate()
+            state.scrollbarOverlay.refreshMetrics()
         }
         state.refreshTask = refreshTask
         state.childLayoutListener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
             scheduleScrollRefresh(state)
         }
         val scrollListener = ViewTreeObserver.OnScrollChangedListener {
+            val offset = scrollView.scrollY
+            if (offset == state.lastScrollOffset) return@OnScrollChangedListener
+            state.lastScrollOffset = offset
             applyContainerTransforms(state)
-            state.scrollbarOverlay.invalidate()
+            state.scrollbarOverlay.refreshMetrics()
         }
         val layoutListener = ViewTreeObserver.OnGlobalLayoutListener {
             syncScrollChildObserver(state)
             syncScrollPaddingAndScrim(state)
             applyContainerTransforms(state)
-            state.scrollbarOverlay.invalidate()
+            state.scrollbarOverlay.refreshMetrics()
         }
 
         scrollView.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
@@ -474,51 +476,15 @@ object RoundChoiceListOverlay {
         fun updateHeights(topHeightPx: Int, bottomHeightPx: Int)
     }
 
+    /**
+     * 上下渐隐统一用覆盖在内容之上的遮罩层完成，不再对滚动宿主包一层 `saveLayer`：
+     * 纯色主题取主题背景色，背景图取上下采样色，均零离屏层开销。
+     */
     private fun installFadeController(
         context: Context,
         parent: RelativeLayout,
-        host: View,
-        top: View,
-        scrimMode: RoundChoiceListMath.ScrimMode
-    ): FadeController {
-        return if (scrimMode == RoundChoiceListMath.ScrimMode.TRANSPARENT_FADE) {
-            wrapHostWithFadeLayout(context, parent, host, top)
-        } else {
-            attachScrimBelowTop(context, parent, top)
-        }
-    }
-
-    /**
-     * 壁纸/光晕/液态玻璃模式：仅把滚动宿主包进 [FadeEdgeFrameLayout]，对内容层做 `DST_OUT` 透明渐隐。
-     * `R.id.top` 与窗口背景均在层外，壁纸保持完整通透且无发白横带。
-     */
-    private fun wrapHostWithFadeLayout(
-        context: Context,
-        parent: RelativeLayout,
-        host: View,
         top: View
-    ): FadeController {
-        if (host is FadeEdgeFrameLayout) return host
-        val index = parent.indexOfChild(host)
-        val hostLp = host.layoutParams ?: RelativeLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.MATCH_PARENT
-        )
-        parent.removeViewAt(index)
-        val wrapper = FadeEdgeFrameLayout(context)
-        wrapper.clipChildren = false
-        wrapper.clipToPadding = false
-        wrapper.addView(
-            host,
-            FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            )
-        )
-        parent.addView(wrapper, index, hostLp)
-        top.bringToFront()
-        return wrapper
-    }
+    ): FadeController = attachScrimBelowTop(context, parent, top)
 
     private fun attachScrimBelowTop(
         context: Context,
@@ -566,6 +532,7 @@ object RoundChoiceListOverlay {
             )
         }
         host.addView(scrollbar, lp)
+        scrollbar.refreshMetrics()
     }
 
     private fun detachScrollbar(owner: View, host: ViewGroup, scrollbar: ArcScrollbarOverlayView) {
@@ -729,6 +696,7 @@ object RoundChoiceListOverlay {
         var dataObserver: RecyclerView.AdapterDataObserver? = null
         var refreshTask: Runnable? = null
         var refreshPending = false
+        var lastScrollOffset = Int.MIN_VALUE
     }
 
     private class ScrollState(
@@ -751,6 +719,7 @@ object RoundChoiceListOverlay {
         var childLayoutListener: View.OnLayoutChangeListener? = null
         var refreshTask: Runnable? = null
         var refreshPending = false
+        var lastScrollOffset = Int.MIN_VALUE
     }
 
     /** 设置、菜单、推荐、翻页详情共用同一套窗口避让、首末留白和刷新圈定位。 */
@@ -940,108 +909,11 @@ object RoundChoiceListOverlay {
         if (row.alpha != 1f) row.alpha = 1f
     }
 
-    private fun withAlpha(color: Int, alpha: Int): Int =
-        (color and 0x00FFFFFF) or ((alpha and 0xFF) shl 24)
-
-    /**
-     * 壁纸/光晕/液态玻璃模式下的透明渐隐容器：
-     * 只对内部滚动内容执行 `saveLayer` + `DST_OUT` 顶部/底部渐变擦除，不触碰窗口背景与固定顶栏。
-     */
-    private class FadeEdgeFrameLayout(context: Context) : FrameLayout(context), FadeController {
-        private val mask = EdgeMask()
-        private var topFade = 0
-        private var bottomFade = 0
-
-        override fun updateHeights(topHeightPx: Int, bottomHeightPx: Int) {
-            if (topFade == topHeightPx && bottomFade == bottomHeightPx) return
-            topFade = topHeightPx
-            bottomFade = bottomHeightPx
-            invalidate()
-        }
-
-        override fun dispatchDraw(canvas: Canvas) {
-            mask.update(height, topFade, bottomFade)
-            mask.draw(canvas, width, 0) { super.dispatchDraw(canvas) }
-        }
-    }
-
-    /** 设置页和普通列表共用同一条透明度曲线。坐标随视口固定，不跟随正文滚动。 */
-    internal class EdgeMask {
-        private var height = 0
-        private val dstOut = PorterDuffXfermode(PorterDuff.Mode.DST_OUT)
-        private val topPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { xfermode = dstOut }
-        private val bottomPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { xfermode = dstOut }
-        private var topHeightPx = 0
-        private var bottomHeightPx = 0
-
-        fun update(height: Int, topHeightPx: Int, bottomHeightPx: Int) {
-            if (this.height == height && this.topHeightPx == topHeightPx && this.bottomHeightPx == bottomHeightPx) return
-            this.height = height
-            this.topHeightPx = topHeightPx
-            this.bottomHeightPx = bottomHeightPx
-            rebuildShaders()
-        }
-
-        private fun rebuildShaders() {
-            if (height <= 0) return
-            if (topHeightPx > 0) {
-                topPaint.shader = LinearGradient(
-                    0f, 0f, 0f, topHeightPx.toFloat(),
-                    intArrayOf(
-                        0xFF000000.toInt(),
-                        0xB3000000.toInt(),
-                        0x00000000
-                    ),
-                    floatArrayOf(0f, 0.58f, 1f),
-                    Shader.TileMode.CLAMP
-                )
-            }
-            if (bottomHeightPx > 0) {
-                bottomPaint.shader = LinearGradient(
-                    0f, (height - bottomHeightPx).toFloat(), 0f, height.toFloat(),
-                    intArrayOf(
-                        0x00000000,
-                        0x7A000000
-                    ),
-                    null,
-                    Shader.TileMode.CLAMP
-                )
-            }
-        }
-
-        inline fun draw(canvas: Canvas, width: Int, scrollY: Int, content: () -> Unit) {
-            if (width <= 0 || height <= 0 || (topHeightPx <= 0 && bottomHeightPx <= 0)) {
-                content()
-                return
-            }
-            val y = scrollY.toFloat()
-            val right = width.toFloat()
-            val save = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                canvas.saveLayer(0f, y, right, y + height, null)
-            } else {
-                // Android 4.4 只有带 flags 的重载，图层边界和渐隐曲线保持一致。
-                @Suppress("DEPRECATION")
-                canvas.saveLayer(0f, y, right, y + height, null, Canvas.ALL_SAVE_FLAG)
-            }
-            content()
-            canvas.translate(0f, y)
-            if (topHeightPx > 0) canvas.drawRect(0f, 0f, right, topHeightPx.toFloat(), topPaint)
-            if (bottomHeightPx > 0) {
-                canvas.drawRect(0f, (height - bottomHeightPx).toFloat(), right, height.toFloat(), bottomPaint)
-            }
-            canvas.restoreToCount(save)
-        }
-    }
-
-    /** 纯色主题模式下的顶部与底部柔和渐变遮罩，位于列表/正文之上、固定顶栏之下。 */
+    /** 顶部与底部柔和渐变遮罩，位于列表/正文之上、固定顶栏之下；颜色随主题或壁纸采样。 */
     private class ScrimOverlayView(context: Context) : View(context), FadeController {
-        private val topPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-        private val bottomPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val scrim = RoundEdgeScrim()
         private var topHeightPx = 0
         private var bottomHeightPx = 0
-        private var lastBg = 0
-        private var lastW = 0
-        private var lastH = 0
 
         init {
             isClickable = false
@@ -1053,60 +925,11 @@ object RoundChoiceListOverlay {
             if (this.topHeightPx == topHeightPx && this.bottomHeightPx == bottomHeightPx) return
             this.topHeightPx = topHeightPx
             this.bottomHeightPx = bottomHeightPx
-            rebuildShaders()
             invalidate()
         }
 
-        private fun rebuildShaders() {
-            if (height <= 0 || width <= 0) return
-            val bg = ColorScheme.BACKGROUND
-            lastBg = bg
-            lastW = width
-            lastH = height
-            if (topHeightPx > 0) {
-                topPaint.shader = LinearGradient(
-                    0f, 0f, 0f, topHeightPx.toFloat(),
-                    intArrayOf(
-                        withAlpha(bg, 0xEB),
-                        withAlpha(bg, 0x8F),
-                        withAlpha(bg, 0x00)
-                    ),
-                    floatArrayOf(0f, 0.58f, 1f),
-                    Shader.TileMode.CLAMP
-                )
-            }
-            if (bottomHeightPx > 0) {
-                bottomPaint.shader = LinearGradient(
-                    0f, (height - bottomHeightPx).toFloat(), 0f, height.toFloat(),
-                    intArrayOf(
-                        withAlpha(bg, 0x00),
-                        withAlpha(bg, 0x5C)
-                    ),
-                    null,
-                    Shader.TileMode.CLAMP
-                )
-            }
-        }
-
-        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-            super.onSizeChanged(w, h, oldw, oldh)
-            rebuildShaders()
-        }
-
         override fun onDraw(canvas: Canvas) {
-            if (width <= 0 || height <= 0) return
-            if (lastBg != ColorScheme.BACKGROUND || lastW != width || lastH != height) {
-                rebuildShaders()
-            }
-            if (topHeightPx > 0) {
-                canvas.drawRect(0f, 0f, width.toFloat(), topHeightPx.toFloat(), topPaint)
-            }
-            if (bottomHeightPx > 0) {
-                canvas.drawRect(
-                    0f, (height - bottomHeightPx).toFloat(),
-                    width.toFloat(), height.toFloat(), bottomPaint
-                )
-            }
+            scrim.draw(canvas, width, height, 0f, topHeightPx, bottomHeightPx)
         }
     }
 
@@ -1135,12 +958,26 @@ object RoundChoiceListOverlay {
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
         }
 
+        private var lastOffset = Int.MIN_VALUE
+        private var lastExtent = Int.MIN_VALUE
+        private var lastRange = Int.MIN_VALUE
+
         fun applyStyle(style: RoundChoiceListMath.TopbarStyle) {
             if (trackPaint.color == style.scrollbarTrackColor &&
                 thumbPaint.color == style.scrollbarThumbColor
             ) return
             trackPaint.color = style.scrollbarTrackColor
             thumbPaint.color = style.scrollbarThumbColor
+            invalidate()
+        }
+
+        /** 只在滚动位置/视口/内容范围真正变化时重绘，避免滚动回调里无意义地整帧重画。 */
+        fun refreshMetrics() {
+            val metrics = metricsProvider()
+            if (metrics.first == lastOffset && metrics.second == lastExtent && metrics.third == lastRange) return
+            lastOffset = metrics.first
+            lastExtent = metrics.second
+            lastRange = metrics.third
             invalidate()
         }
 
