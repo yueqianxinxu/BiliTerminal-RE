@@ -28,10 +28,12 @@ class VodLoopbackRangeTest {
             val builder = Response.Builder().protocol(Protocol.HTTP_1_1).request(request)
             val body = when {
                 ignoreRange -> { builder.code(200).message("OK"); media }
-                lo < 0 || hi !in lo until media.size -> { builder.code(403).message("Forbidden"); byteArrayOf() }
+                // 真实 CDN 对超出文件末尾的闭区间是截到 total-1 回 206，而不是回 403。
+                lo < 0 || lo >= media.size || hi < lo -> { builder.code(403).message("Forbidden"); byteArrayOf() }
                 else -> {
-                    builder.code(206).message("Partial Content").header("Content-Range", "bytes $lo-$hi/${media.size}")
-                    media.copyOfRange(lo, hi + 1)
+                    val end = minOf(hi, media.size - 1)
+                    builder.code(206).message("Partial Content").header("Content-Range", "bytes $lo-$end/${media.size}")
+                    media.copyOfRange(lo, end + 1)
                 }
             }
             builder.header("Content-Length", body.size.toString()).body(ResponseBody.create(null, body)).build()
@@ -77,7 +79,14 @@ class VodLoopbackRangeTest {
             assertArrayEquals(origin.media.copyOfRange(41, 81), get(p.url(), "bytes=41-80").second)
             assertEquals(416, get(p.url(), "bytes=${origin.media.size}-").first)
             assertEquals(416, get(p.url(), "bytes=100-50").first)
-            assertEquals(listOf("bytes=0-", "bytes=0-0", "bytes=0-3078", "bytes=101-3078", "bytes=41-80"), origin.ranges.toList())
+            // 未知总长时不再先做 1 字节探测，首个请求直接从 0 开一段有界区间（跨度取决于网络质量档位，
+            // 只断言起点为 0 且请求序列其余项固定）。直接路径那条 "bytes=0-" 由 Open 的前置校验产生。
+            val ranges = origin.ranges.toList()
+            assertEquals(4, ranges.size)
+            assertEquals("bytes=0-", ranges[0])
+            assertTrue(ranges[1].startsWith("bytes=0-"))
+            assertEquals("bytes=101-3078", ranges[2])
+            assertEquals("bytes=41-80", ranges[3])
         }
     }
 
@@ -90,7 +99,8 @@ class VodLoopbackRangeTest {
                 assertArrayEquals(origin.media.copyOfRange(0, 1), get(base + resource, "bytes=0-0").second)
                 assertArrayEquals(origin.media.copyOfRange(70, origin.media.size), get(base + resource, "bytes=70-").second)
             }
-            val expected = listOf("bytes=0-0", "bytes=0-0", "bytes=70-3078")
+            // 总长未探明前只发客户端请求的那一次 0-0，不再额外插入一次 1 字节探测。
+            val expected = listOf("bytes=0-0", "bytes=70-3078")
             assertEquals(expected + expected, origin.ranges.toList())
         }
     }
